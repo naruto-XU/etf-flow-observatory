@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#f5f6f8" />
+  <title>20只重点ETF资金观测看板</title>
+  <link rel="stylesheet" href="./style.css" />
+  <script src="./vendor/echarts.min.js"></script>
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <div class="title-row">
+        <h1>20只重点ETF资金观测看板</h1>
+        <span class="sub">盘中量能 · 托底信号 · 日度资金全景</span>
+      </div>
+
+      <nav class="anchor-nav" aria-label="页面导航">
+        <a href="#part1">① 盘中分钟观测</a>
+        <a href="#part2">② 托底信号对比</a>
+        <a href="#part3">③ 日度资金全景</a>
+      </nav>
+
+      <div class="source-panel">
+        <div class="source-row">
+          <div class="source-group">
+            <span class="source-label">数据来源</span>
+            <div class="btn-group" role="group" aria-label="数据来源切换">
+              <button id="btnTushare" class="btn selected" type="button" aria-pressed="true">Tushare 日度快照</button>
+              <button id="btnWindData" class="btn" type="button" aria-pressed="false">Wind 盘中视角</button>
+              <button id="btnWind" class="btn secondary-source" type="button">导入 Wind 文件</button>
+              <input id="fileImport" type="file" accept=".csv,.json" hidden />
+            </div>
+          </div>
+          <button id="btnExport" class="btn export-button" type="button">导出日度数据 CSV ↓</button>
+        </div>
+
+        <div class="source-row">
+          <div class="source-group">
+            <span class="source-label">历史区间</span>
+            <input id="dateStart" type="date" aria-label="开始日期" />
+            <span>至</span>
+            <input id="dateEnd" type="date" aria-label="结束日期" />
+            <button id="btnApply" class="btn" type="button">应用区间</button>
+            <span id="sourceBadge" class="tag ok">正在加载快照...</span>
+          </div>
+        </div>
+
+        <div id="sourceNotice" class="source-notice" role="status"></div>
+        <div id="sourceTimestamp" class="source-timestamp">正在检查 Tushare 与 Wind 采集快照...</div>
+
+        <details id="sourceHelp">
+          <summary>数据口径与接入说明</summary>
+          <div class="help-body">
+            <p><strong>1. 主数据源策略：</strong>优先采用 <strong>Tushare</strong> 日度行情（<code>fund_daily</code>）、ETF 份额与净值（<code>etf_share_size</code>）及上证综指（<code>index_daily</code>）构建日度成交额、申赎估算净流入与12大宽基分类全景。</p>
+            <p><strong>2. 分钟级补充机制：</strong>因 Tushare 分钟线接口（<code>etf_mins</code> / <code>idx_mins</code>）受权限限制，第一部分盘中 1 分钟分时、15 分钟累计量能与放量案例均值图自动由 <strong>Wind</strong> 分钟 K 线接口（<code>get_fund_kline</code> / <code>get_index_kline</code>）补充。</p>
+            <p><strong>3. 申赎净流入估算口径：</strong>单只 ETF 当日净流入估算（亿元） = （当日总份额 − 前一交易日总份额）× 当日单位净值 ÷ 10000，并对疑似拆并份额的异常跳变做防护处理。</p>
+            <p><strong>4. 托底日判定口径：</strong>20只重点 ETF 篮子单日申赎净流入估算 &gt; 100 亿元且剔除极端脉冲异动窗口（2024-09-24～2024-10-18、2026-01-14～2026-01-30 及 2026-02-02/13/26）。</p>
+            <p><strong>5. 本地文件导入：</strong>支持通过“导入 Wind 文件”载入自定义 CSV/JSON，字段需包含 <code>date, ts_code, name, close, pct_chg, turnover, net_flow</code>（可选 <code>shares, unit_nav, index_close</code>）。<a href="/wind-import-template.csv" download>下载 CSV 导入模板</a>。</p>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <!-- Part 1 -->
+    <section id="part1" class="part">
+      <div class="part-head">
+        <h2 class="pt">第一部分 · 盘中分钟观测</h2>
+        <p class="sub">20只重点ETF盘中1分钟量能与上证综指联动、15分钟累计成交额对比及放量案例画像</p>
+      </div>
+
+      <div class="status-row">
+        <span id="tagDate" class="tag">加载中...</span>
+        <span id="tagUpdate" class="tag ok">已载入分钟快照 · 非实时</span>
+        <button id="btnRefresh" class="btn" type="button">重新读取快照</button>
+        <button id="btnPause" class="btn" type="button" disabled>快照手动刷新</button>
+      </div>
+      <div id="minuteProvenance" class="section-note"></div>
+
+      <div class="chart-wrap">
+        <div class="chart-title-bar">
+          <div id="titleChart1" class="chart-title">Wind 分区补充 · 20只ETF分钟成交额与上证综指分时</div>
+        </div>
+        <div id="chart" class="chart-box"></div>
+      </div>
+
+      <div class="chart-wrap">
+        <div class="chart-title-bar">
+          <div id="titleChart2" class="chart-title">Wind 分区补充 · 20只ETF累计成交额（15min节点，亿元）</div>
+        </div>
+        <div id="chartCum" class="chart-box"></div>
+      </div>
+
+      <h3 class="sub-part-title">20大ETF放量案例</h3>
+      <div id="typProvenance" class="section-note"></div>
+
+      <div class="chart-wrap">
+        <div class="chart-title-bar">
+          <div class="chart-title">Wind 分区补充 · 放量案例日 · 20大ETF量能与上证综指（15分钟均值）</div>
+        </div>
+        <div id="chartTypCase" class="chart-box h340"></div>
+      </div>
+
+      <div class="chart-wrap">
+        <div class="chart-title-bar">
+          <div class="chart-title">Wind 分区补充 · 常态交易日 · 20大ETF量能与上证综指（15分钟均值）</div>
+        </div>
+        <div id="chartTypNorm" class="chart-box h340"></div>
+      </div>
+
+      <div class="table-wrap">
+        <div class="table-heading">
+          <h2 id="etfTableTitle">单只ETF所选区间末日表现（按成交额降序）</h2>
+          <input id="etfSearch" type="search" placeholder="搜索代码 / 名称" aria-label="搜索ETF代码或名称" />
+        </div>
+        <div class="table-scroll">
+          <table id="etfTable" class="data-table">
+            <thead>
+              <tr>
+                <th class="left">代码</th>
+                <th class="left">名称</th>
+                <th>当日成交额(亿)</th>
+                <th>占比</th>
+                <th>涨跌幅</th>
+                <th id="thNetFlow">申赎估算(亿)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div id="etfTableCount" class="table-count"></div>
+      </div>
+
+      <footer class="part-footer">
+        第一部分说明：分钟级与15分钟级成交额、上证综指分时由 Wind 分钟 K 线接口补充采集；单只ETF日度成交额与申赎估算来源于 Tushare 日度快照。成交额反映二级市场交易活跃度，申赎净流入反映一级市场份额变动。
+      </footer>
+    </section>
+
+    <!-- Part 2 -->
+    <section id="part2" class="part">
+      <div class="part-head">
+        <h2 class="pt">第二部分 · ETF托底信号</h2>
+        <p id="supportDescription" class="sub">托底日 = 单日净流入 &gt; 100亿（申赎口径）｜成交额图蓝柱 / 净流入图红柱 = 托底日，黄柱 = 近期交易日｜虚线 = 最新柱的数值水平线</p>
+      </div>
+
+      <div class="status-row">
+        <span id="tagAmt" class="tag">最新成交额：--</span>
+        <span id="tagNf" class="tag">最新净流入估算：--</span>
+      </div>
+      <div id="supportProvenance" class="section-note"></div>
+
+      <div class="chart-wrap">
+        <div class="chart-title-bar">
+          <div id="titleChartAmt" class="chart-title">Tushare · 日度成交额：托底日（蓝） + 最近3个交易日（黄）· 时间序</div>
+          <span id="badgeChartAmt" class="chart-latest-badge">最新值 --</span>
+        </div>
+        <div id="chartAmt" class="chart-box h420"></div>
+      </div>
+
+      <div class="chart-wrap">
+        <div class="chart-title-bar">
+          <div id="titleChartNf" class="chart-title">Tushare · 日度净流入估算：托底日（红） + 最近3个交易日（黄）· 时间序</div>
+          <span id="badgeChartNf" class="chart-latest-badge">最新值 --</span>
+        </div>
+        <div id="chartNf" class="chart-box h420"></div>
+      </div>
+
+      <footer class="part-footer">
+        第二部分说明：托底信号仅基于历史大额申赎行为做客观量化回溯，用于观察宽基ETF资金异常放大特征，不构成任何择时或投资建议。
+      </footer>
+    </section>
+
+    <!-- Part 3 -->
+    <section id="part3" class="part">
+      <div class="part-head">
+        <h2 class="pt">第三部分 · 日度资金全景</h2>
+        <p id="part3Sub" class="sub">20只重点ETF篮子（沪深300 / 科创50 / 创业板 / 中证500 / 中证1000 / 中证A500 / 上证50等）｜拖选柱状图区间可查看合计；底部滑块可缩放。</p>
+      </div>
+      <div id="part3Provenance" class="section-note"></div>
+
+      <div class="chart-wrap" id="wrapDAmt">
+        <div class="chart-title-bar">
+          <div id="titleChartDAmt" class="chart-title">Tushare · 20只ETF日度成交额与上证综指</div>
+        </div>
+        <div id="brushBandAmt" class="brush-band"></div>
+        <div id="brushTipAmt" class="brush-tip"></div>
+        <div id="chartDAmt" class="chart-box h420"></div>
+      </div>
+
+      <div class="chart-wrap" id="wrapDNf">
+        <div class="chart-title-bar">
+          <div id="titleChartDNf" class="chart-title">Tushare · 20只ETF日度净流入（份额×NAV估算）与上证综指</div>
+        </div>
+        <div id="brushBandNf" class="brush-band"></div>
+        <div id="brushTipNf" class="brush-tip"></div>
+        <div id="chartDNf" class="chart-box h420"></div>
+      </div>
+
+      <div class="chart-wrap">
+        <div class="chart-title-bar">
+          <div class="chart-title">Tushare境内宽基ETF（12大分类）日度净流入估算与累计净流入估算</div>
+        </div>
+        <div id="broadProvenance" class="section-note"></div>
+        <div id="chartBroad" class="chart-box h420"></div>
+      </div>
+
+      <div class="table-wrap">
+        <div class="table-heading">
+          <h2>最近一个月 · Tushare境内宽基ETF（12大分类）日度净流入估算（亿元，红 = 净申购 / 绿 = 净赎回，颜色深浅按当列相对大小）</h2>
+        </div>
+        <div class="table-scroll">
+          <table id="broadTable" class="data-table heatmap-table">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div id="broadTableCount" class="table-count"></div>
+      </div>
+
+      <footer class="part-footer">
+        第三部分说明：日度成交额来源于 Tushare <code>fund_daily</code>，日度净流入由 Tushare <code>etf_share_size</code> 份额变动与单位净值估算；宽基12大分类按 <code>etf_basic</code> 纯境内股票ETF跟踪指数聚合计算。
+      </footer>
+    </section>
+
+    <footer class="page-footer">
+      仅供研究参考，不构成投资建议。数据缺失、待公布及覆盖不足均按页面提示展示。
+    </footer>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
