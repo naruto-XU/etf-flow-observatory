@@ -60,7 +60,7 @@
   // ---- Data Loading ----
   async function loadSnapshots() {
     $("sourceTimestamp").textContent = "正在读取 Tushare 与 Wind 采集快照...";
-    const fetchJson = (url) => fetch(url).then((r) => (r.ok ? r.json() : Promise.reject(r.status)));
+    const fetchJson = (url) => fetch(url, { cache: "no-store" }).then((r) => (r.ok ? r.json() : Promise.reject(r.status)));
     let [tsRes, windRes] = await Promise.allSettled([
       fetchJson("/api/tushare"),
       fetchJson("/api/wind"),
@@ -69,7 +69,7 @@
     // Static hosting fallback (e.g. Cloudflare Pages / Netlify / GitHub Pages)
     if (tsRes.status !== "fulfilled") {
       try {
-        const staticData = await fetchJson("./data/tushare_snapshot.json");
+        const staticData = await fetchJson(`./data/tushare_snapshot.json?v=${Date.now()}`);
         tsRes = { status: "fulfilled", value: staticData };
         const windClone = structuredClone(staticData);
         windClone.source = "wind";
@@ -115,7 +115,7 @@
 
     if (resetDates || !state.dateStart || !state.dateEnd) {
       state.dateStart = snap.date_start || "";
-      state.dateEnd = snap.latest_flow_date || snap.date_end || "";
+      state.dateEnd = snap.date_end || snap.latest_flow_date || "";
       if (mode === "wind" && snap.prefer_table_date) {
         state.dateEnd = snap.prefer_table_date;
       }
@@ -162,10 +162,12 @@
     $("sourceBadge").className = "tag ok";
 
     const fullCovDays = basket.filter((r) => r.covered >= r.listed).length;
+    const latestDailyCov = latestAny ? `${latestAny.covered}/${latestAny.listed} 只覆盖` : "--";
     const latestFlowCov = latestWithFlow ? `${latestWithFlow.flow_covered}/${latestWithFlow.listed} 只已披露` : "--";
     const partialHint = latestWithFlow && latestWithFlow.flow_covered < latestWithFlow.listed ? "（上交所由 Wind 补充已披露，深交所待披露）" : "";
+    const lagHint = latestAny && latestWithFlow && latestAny.date > latestWithFlow.date ? "；当日份额待披露（次交易日08:35全量入库）" : "";
     $("sourceNotice").textContent =
-      `覆盖概览：当前区间 ${basket.length} 个交易日，最新日度行情 ${latestAny?.date || "--"}（20/20 只覆盖），最新申赎日期 ${latestWithFlow?.date || "--"}（${latestFlowCov}${partialHint}；日度行情完整覆盖 ${fullCovDays}/${basket.length} 日）。`;
+      `覆盖概览：当前区间 ${basket.length} 个交易日，最新日度行情 ${latestAny?.date || "--"}（${latestDailyCov}），最新申赎日期 ${latestWithFlow?.date || "--"}（${latestFlowCov}${partialHint}${lagHint}；日度行情完整覆盖 ${fullCovDays}/${basket.length} 日）。`;
 
     const intra = snap.intraday;
     const intraText = intra
@@ -423,12 +425,9 @@
     const basket = getFilteredBasket();
     if (!basket.length) return;
 
-    // Pick last date in filtered range (in tushare mode prefer last date with net_flow if range end is today without flow)
+    // Always display the latest date in selected range (showing latest daily quotes/turnover immediately)
     let tableDate = basket[basket.length - 1].date;
-    if (state.sourceMode === "tushare" && basket[basket.length - 1].net_flow === null && basket.length > 1) {
-      const lastFlow = [...basket].reverse().find((r) => r.net_flow !== null);
-      if (lastFlow) tableDate = lastFlow.date;
-    }
+    const latestFlowRow = [...basket].reverse().find((r) => r.net_flow !== null);
     if (state.sourceMode === "wind" && snap.prefer_table_date && snap.prefer_table_date <= state.dateEnd && snap.prefer_table_date >= state.dateStart) {
       tableDate = snap.prefer_table_date;
     }
@@ -438,7 +437,9 @@
     const maxTurnover = rows.reduce((m, r) => Math.max(m, r.turnover || 0), 0);
     const maxAbsPct = rows.reduce((m, r) => Math.max(m, Math.abs(r.pct_chg || 0)), 1);
 
-    $("etfTableTitle").textContent = `单只ETF所选区间末日表现（表格日期 ${tableDate}，按成交额降序）`;
+    const hasFlowOnTableDate = rows.some((r) => r.net_flow !== null);
+    const flowHint = !hasFlowOnTableDate && latestFlowRow ? ` · 净流入待披露（最新申赎 ${latestFlowRow.date}）` : "";
+    $("etfTableTitle").textContent = `单只ETF所选区间末日表现（表格日期 ${tableDate}${flowHint}，按成交额降序）`;
     $("thNetFlow").textContent = state.sourceMode === "wind" ? "净流入(亿)" : "申赎估算(亿)";
 
     const q = state.etfQuery.trim().toLowerCase();

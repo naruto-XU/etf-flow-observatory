@@ -7,6 +7,9 @@ const DATA_DIR = "/Users/xyw/.gemini/antigravity/scratch/etf-flow-observatory/da
 function todayBeijing() {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
 }
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 const TARGET_DATE = process.argv[2] || todayBeijing();
 
 const FOCUS_ETFS = [
@@ -16,26 +19,41 @@ const FOCUS_ETFS = [
   "560010.SH", "159919.SZ", "510310.SH", "159633.SZ", "510210.SH",
 ];
 
-function callWind(serverType, toolName, params) {
-  const stdout = execFileSync(
-    "node",
-    ["scripts/cli.mjs", "call", serverType, toolName, JSON.stringify(params)],
-    {
-      cwd: WIND_SKILL_DIR,
-      encoding: "utf8",
-      maxBuffer: 50 * 1024 * 1024,
-      timeout: 30000,
+function callWind(serverType, toolName, params, maxAttempts = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const stdout = execFileSync(
+        "node",
+        ["scripts/cli.mjs", "call", serverType, toolName, JSON.stringify(params)],
+        {
+          cwd: WIND_SKILL_DIR,
+          encoding: "utf8",
+          maxBuffer: 50 * 1024 * 1024,
+          timeout: 35000,
+        }
+      );
+      const envelope = JSON.parse(stdout);
+      if (envelope.ok === false || envelope.isError) {
+        throw new Error(`Wind error [${envelope.code || "err"}]: ${envelope.message || stdout.slice(0, 300)}`);
+      }
+      const rawText = envelope.content?.[0]?.text;
+      if (!rawText || !rawText.trim().startsWith("{")) {
+        throw new Error("Wind empty response");
+      }
+      const inner = JSON.parse(rawText);
+      if (inner.error) {
+        throw new Error(`Wind inner error: ${JSON.stringify(inner.error)}`);
+      }
+      return inner.data?.data?.[0] || null;
+    } catch (e) {
+      lastErr = e;
+      if (attempt < maxAttempts) {
+        sleepSync(1200 * attempt);
+      }
     }
-  );
-  const envelope = JSON.parse(stdout);
-  if (envelope.ok === false || envelope.isError) {
-    throw new Error(`Wind error [${envelope.code || "err"}]: ${envelope.message || stdout.slice(0, 300)}`);
   }
-  const inner = JSON.parse(envelope.content[0].text);
-  if (inner.error) {
-    throw new Error(`Wind inner error: ${JSON.stringify(inner.error)}`);
-  }
-  return inner.data?.data?.[0] || null;
+  throw lastErr;
 }
 
 function chunk(arr, size) {
@@ -84,22 +102,30 @@ for (let i = 0; i < batches.length; i++) {
   } catch (e) {
     console.error(`  Batch ${i + 1} error:`, e.message);
   }
+  sleepSync(200);
 }
 
-// Also fetch shares for the 20 focus ETFs
+// Also fetch shares for the 20 focus ETFs, strictly checking 份额日期 === TARGET_DATE
 const sharesByCode = {};
+let sharesDateMismatch = 0;
 try {
   const tbl = callWind("fund_data", "get_fund_holders", {
-    question: `${FOCUS_ETFS.join(",")} ${TARGET_DATE}的最新基金份额`,
+    question: `${FOCUS_ETFS.join(",")} ${TARGET_DATE}的最新基金份额和份额日期`,
   });
   if (tbl && tbl.rows) {
     const colNames = tbl.columns.map((c) => c.name);
     const codeIdx = colNames.findIndex((n) => n.includes("Wind代码") || n.includes("代码"));
-    const shIdx = colNames.findIndex((n) => n.includes("份额"));
+    const shIdx = colNames.findIndex((n) => n.includes("份额") && !n.includes("日期"));
+    const dtIdx = colNames.findIndex((n) => n.includes("日期"));
     for (const r of tbl.rows) {
       const code = r[codeIdx];
+      const shDate = dtIdx >= 0 && r[dtIdx] != null ? String(r[dtIdx]).slice(0, 10) : "";
       if (code && shIdx >= 0 && r[shIdx] != null) {
-        sharesByCode[code] = Number(r[shIdx]);
+        if (shDate === TARGET_DATE) {
+          sharesByCode[code] = Number(r[shIdx]);
+        } else {
+          sharesDateMismatch++;
+        }
       }
     }
   }
@@ -114,7 +140,7 @@ for (const [code, sh] of Object.entries(sharesByCode)) {
 
 const focusNonNull = FOCUS_ETFS.filter((c) => flowByCode[c]?.net_flow != null);
 const broadNonNull = broadCodes.filter((c) => flowByCode[c]?.net_flow != null);
-console.log(`Focus 20 with net_flow on ${TARGET_DATE}: ${focusNonNull.length}/20`);
+console.log(`Focus 20 with net_flow on ${TARGET_DATE}: ${focusNonNull.length}/20 (shares matching ${TARGET_DATE}: ${Object.keys(sharesByCode).length}/20, skipped stale date: ${sharesDateMismatch})`);
 console.log(`Broad ${broadCodes.length} with net_flow on ${TARGET_DATE}: ${broadNonNull.length}/${broadCodes.length}`);
 
 writeFileSync(

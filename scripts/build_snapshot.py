@@ -94,15 +94,23 @@ def build_intraday(wind_raw, idx_by_date, basket_by_date):
 
     etf_1m_by_time = defaultdict(lambda: [0.0, 0])
     etf_1m_map = wind_raw.get("etf_1min", {})
+    etf_1m_valid_codes = set()
     for code, tbl in etf_1m_map.items():
         if not tbl or not tbl.get("rows"):
             continue
+        has_latest = False
         for r in tbl["rows"]:
+            dt = str(r[0])[:10]
+            if dt != latest_date:
+                continue
             t = str(r[0])[11:16]
             turn = safe_float(r[5])  # TURNOVER in 元
             if turn is not None:
                 etf_1m_by_time[t][0] += turn / 1e8
                 etf_1m_by_time[t][1] += 1
+                has_latest = True
+        if has_latest:
+            etf_1m_valid_codes.add(code)
 
     all_times = sorted(set(idx_1m.keys()) | set(etf_1m_by_time.keys()))
     minute_rows = []
@@ -124,6 +132,7 @@ def build_intraday(wind_raw, idx_by_date, basket_by_date):
     day_slot_turn = defaultdict(lambda: defaultdict(float))
     day_slot_cov = defaultdict(lambda: defaultdict(int))
     etf_15m_map = wind_raw.get("etf_15min", {})
+    etf_15m_valid_latest = set()
     for code, tbl in etf_15m_map.items():
         if not tbl or not tbl.get("rows"):
             continue
@@ -136,6 +145,38 @@ def build_intraday(wind_raw, idx_by_date, basket_by_date):
             if turn is not None:
                 day_slot_turn[dt][slot] += turn / 1e8
                 day_slot_cov[dt][slot] += 1
+                if dt == latest_date:
+                    etf_15m_valid_latest.add(code)
+
+    # Fallback: if any ETF is missing 15min on latest_date but has 1min on latest_date, roll up 1min -> 15min slots
+    def map_1m_to_15m_slot(t_str):
+        for s in SLOTS_15M:
+            if t_str <= s:
+                return s
+        return "15:00"
+
+    rolled_up_15m = []
+    for code in sorted(etf_1m_valid_codes - etf_15m_valid_latest):
+        tbl = etf_1m_map.get(code)
+        if not tbl or not tbl.get("rows"):
+            continue
+        slot_acc = defaultdict(float)
+        for r in tbl["rows"]:
+            if str(r[0])[:10] != latest_date:
+                continue
+            t = str(r[0])[11:16]
+            if t < "09:30" or t > "15:00":
+                continue
+            turn = safe_float(r[5])
+            if turn is not None:
+                slot_acc[map_1m_to_15m_slot(t)] += turn / 1e8
+        if slot_acc:
+            for s, v in slot_acc.items():
+                day_slot_turn[latest_date][s] += v
+                day_slot_cov[latest_date][s] += 1
+            rolled_up_15m.append(code)
+    if rolled_up_15m:
+        print(f"[WARN] Rolled up 1min->15min on {latest_date} for missing 15min ETFs: {rolled_up_15m}")
 
     # SSE Composite 15-min close & open by (date, slot)
     idx_15m_close = defaultdict(dict)
@@ -215,7 +256,8 @@ def build_intraday(wind_raw, idx_by_date, basket_by_date):
         "cutoff_time": cutoff_time,
         "prev_date": prev_date,
         "prev_close": round(prev_close, 2) if prev_close is not None else None,
-        "covered": len(etf_1m_map),
+        "covered": len(etf_1m_valid_codes),
+        "covered_15m": len(etf_15m_valid_latest),
         "total": len(FOCUS_META),
         "minute": minute_rows,
         "cum15": {
@@ -561,11 +603,24 @@ def main():
     with open(os.path.join(pub_data_dir, "tushare_snapshot.json"), "w", encoding="utf-8") as f:
         json.dump(snapshot, f, ensure_ascii=False)
 
+    cum15_last = None
+    if intraday and intraday.get("cum15") and intraday["cum15"].get("today"):
+        non_null = [v for v in intraday["cum15"]["today"] if v is not None]
+        cum15_last = non_null[-1] if non_null else None
+    intra_dt = intraday.get("date") if intraday else None
+    basket_same_day = basket_by_date.get(intra_dt) if intra_dt else None
+
     print(
         f"Built {OUT_TUSHARE}: basket_days={len(daily_basket)} ({snapshot['date_start']}..{snapshot['date_end']}), "
         f"latest_flow={latest_flow_date}, support_days={sum(1 for r in daily_basket if r['support'])}, "
-        f"broad_days={len(broad_rows)}, intraday_min={len(intraday['minute']) if intraday else 0}"
+        f"broad_days={len(broad_rows)}, intraday={intra_dt} {intraday['cutoff_time'] if intraday else '--'} "
+        f"(1min={intraday['covered'] if intraday else 0}/20, 15min={intraday['covered_15m'] if intraday else 0}/20, cum15_last={cum15_last})"
     )
+    if intraday and intraday.get("cutoff_time") == "15:00" and basket_same_day and cum15_last is not None:
+        daily_turn = basket_same_day["turnover"]
+        diff_pct = abs(cum15_last - daily_turn) / daily_turn * 100.0 if daily_turn else 0.0
+        if diff_pct > 2.0:
+            print(f"[WARN] Intraday cum15 ({cum15_last}) vs daily_basket turnover ({daily_turn}) differs by {diff_pct:.2f}% on {intra_dt}!")
 
 if __name__ == "__main__":
     main()
